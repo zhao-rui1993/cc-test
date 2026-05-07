@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>番茄钟</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; justify-content: center; align-items: center;
+    min-height: 100vh; background: #f0f0f0;
+    transition: background 0.5s;
+  }
+  body.working { background: #e74c3c; }
+  body.breaking { background: #27ae60; }
+
+  .container {
+    text-align: center; padding: 40px;
+  }
+
+  .mode-label {
+    font-size: 18px; color: rgba(255,255,255,0.85);
+    margin-bottom: 10px; letter-spacing: 2px;
+  }
+
+  .timer {
+    font-size: 120px; font-weight: 700; color: #fff;
+    font-variant-numeric: tabular-nums; line-height: 1;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.15);
+  }
+
+  .controls { margin-top: 40px; display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
+
+  .btn {
+    padding: 12px 36px; border: 2px solid rgba(255,255,255,0.4);
+    border-radius: 50px; background: transparent; color: #fff;
+    font-size: 16px; font-weight: 600; cursor: pointer;
+    transition: all 0.2s; letter-spacing: 1px;
+  }
+  .btn:hover { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.7); }
+  .btn:disabled { opacity: 0.3; cursor: not-allowed; }
+  .btn.primary { background: #fff; color: #333; border-color: #fff; }
+  .btn.primary:hover { background: rgba(255,255,255,0.85); }
+
+  .settings {
+    margin-top: 40px; padding-top: 30px;
+    border-top: 1px solid rgba(255,255,255,0.2);
+    display: flex; gap: 24px; justify-content: center; flex-wrap: wrap;
+  }
+
+  .setting-item { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .setting-item label { font-size: 13px; color: rgba(255,255,255,0.7); }
+  .setting-item input {
+    width: 64px; padding: 6px 8px; border: 1px solid rgba(255,255,255,0.3);
+    border-radius: 8px; background: rgba(255,255,255,0.12);
+    color: #fff; font-size: 15px; text-align: center;
+  }
+  .setting-item input:focus { outline: none; border-color: #fff; }
+
+  .stats {
+    margin-top: 24px; font-size: 14px; color: rgba(255,255,255,0.6);
+  }
+
+  .progress-ring {
+    margin: 20px auto 0; position: relative; display: inline-block;
+  }
+  .progress-ring svg { transform: rotate(-90deg); }
+  .progress-ring .bg { fill: none; stroke: rgba(255,255,255,0.15); }
+  .progress-ring .fg { fill: none; stroke: #fff; stroke-linecap: round; transition: stroke-dashoffset 0.3s; }
+</style>
+</head>
+<body class="working">
+<div class="container">
+  <div class="mode-label" id="modeLabel">🍅 工作时间</div>
+
+  <div class="progress-ring">
+    <svg width="220" height="220">
+      <circle class="bg" cx="110" cy="110" r="100" stroke-width="4"/>
+      <circle class="fg" cx="110" cy="110" r="100" stroke-width="4"
+        stroke-dasharray="628.32" stroke-dashoffset="0" id="progressCircle"/>
+    </svg>
+  </div>
+
+  <div class="timer" id="timerDisplay">25:00</div>
+
+  <div class="controls">
+    <button class="btn primary" id="startBtn">开始</button>
+    <button class="btn" id="pauseBtn" disabled>暂停</button>
+    <button class="btn" id="resetBtn">重置</button>
+  </div>
+
+  <div class="stats">
+    已完成 <span id="completedCount">0</span> 个番茄
+  </div>
+
+  <div class="settings">
+    <div class="setting-item">
+      <label>工作时间 (分)</label>
+      <input type="number" id="workTime" value="25" min="1" max="120">
+    </div>
+    <div class="setting-item">
+      <label>短休息 (分)</label>
+      <input type="number" id="shortBreak" value="5" min="1" max="60">
+    </div>
+    <div class="setting-item">
+      <label>长休息 (分)</label>
+      <input type="number" id="longBreak" value="15" min="1" max="120">
+    </div>
+  </div>
+</div>
+
+<script>
+  const STORAGE_KEY = 'pomodoro_state';
+  const CIRCUMFERENCE = 628.32;
+
+  // --- State ---
+  let state = {
+    mode: 'work',        // work | shortBreak | longBreak
+    secondsLeft: 25 * 60,
+    running: false,
+    completed: 0,
+    workTime: 25,
+    shortBreak: 5,
+    longBreak: 15,
+  };
+
+  let timerId = null;
+
+  // --- DOM refs ---
+  const display = document.getElementById('timerDisplay');
+  const modeLabel = document.getElementById('modeLabel');
+  const circle = document.getElementById('progressCircle');
+  const startBtn = document.getElementById('startBtn');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const completedSpan = document.getElementById('completedCount');
+  const workInput = document.getElementById('workTime');
+  const shortInput = document.getElementById('shortBreak');
+  const longInput = document.getElementById('longBreak');
+
+  // --- Persistence ---
+  function saveState() {
+    const data = { ...state, running: false };
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch {}
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      Object.assign(state, data);
+      state.running = false;
+    } catch {}
+  }
+
+  // --- Helpers ---
+  function formatTime(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function getTotalSeconds() {
+    if (state.mode === 'work') return state.workTime * 60;
+    if (state.mode === 'shortBreak') return state.shortBreak * 60;
+    return state.longBreak * 60;
+  }
+
+  function updateProgress() {
+    const total = getTotalSeconds();
+    const offset = total > 0 ? CIRCUMFERENCE * (1 - state.secondsLeft / total) : 0;
+    circle.setAttribute('stroke-dashoffset', offset);
+  }
+
+  function updateUI() {
+    display.textContent = formatTime(state.secondsLeft);
+    document.body.className = state.mode === 'work' ? 'working' : 'breaking';
+
+    const modeNames = { work: '🍅 工作时间', shortBreak: '🫧 短休息', longBreak: '☕ 长休息' };
+    modeLabel.textContent = modeNames[state.mode] || '🍅 工作时间';
+
+    startBtn.disabled = state.running;
+    pauseBtn.disabled = !state.running;
+    completedSpan.textContent = state.completed;
+
+    updateProgress();
+  }
+
+  function switchMode(mode) {
+    state.mode = mode;
+    state.secondsLeft = getTotalSeconds();
+    state.running = false;
+    if (timerId) { clearInterval(timerId); timerId = null; }
+    updateUI();
+    saveState();
+  }
+
+  function tick() {
+    if (state.secondsLeft <= 0) {
+      state.running = false;
+      if (timerId) { clearInterval(timerId); timerId = null; }
+
+      if (state.mode === 'work') {
+        state.completed++;
+        // 每 4 个番茄后长休息
+        const nextMode = state.completed % 4 === 0 ? 'longBreak' : 'shortBreak';
+        switchMode(nextMode);
+      } else {
+        switchMode('work');
+      }
+
+      // 通知
+      try {
+        if (Notification.permission === 'granted') {
+          const titles = { work: '工作时间结束，休息一下吧！', shortBreak: '休息结束，继续工作！', longBreak: '休息结束，继续工作！' };
+          new Notification('番茄钟', { body: titles[state.mode] || '' });
+        }
+      } catch {}
+
+      updateUI();
+      saveState();
+      return;
+    }
+
+    state.secondsLeft--;
+    updateUI();
+    saveState();
+  }
+
+  // --- Actions ---
+  function start() {
+    if (state.running) return;
+    if (state.secondsLeft <= 0) {
+      state.secondsLeft = getTotalSeconds();
+    }
+    state.running = true;
+    timerId = setInterval(tick, 1000);
+    updateUI();
+    saveState();
+  }
+
+  function pause() {
+    state.running = false;
+    if (timerId) { clearInterval(timerId); timerId = null; }
+    updateUI();
+    saveState();
+  }
+
+  function reset() {
+    pause();
+    state.secondsLeft = getTotalSeconds();
+    updateUI();
+    saveState();
+  }
+
+  // --- Settings ---
+  function syncSettings() {
+    const w = parseInt(workInput.value) || 25;
+    const s = parseInt(shortInput.value) || 5;
+    const l = parseInt(longInput.value) || 15;
+    state.workTime = Math.max(1, w);
+    state.shortBreak = Math.max(1, s);
+    state.longBreak = Math.max(1, l);
+    // 如果当前模式的时间变了，更新剩余时间
+    state.secondsLeft = getTotalSeconds();
+    if (!state.running) {
+      updateUI();
+      saveState();
+    }
+  }
+
+  workInput.addEventListener('change', syncSettings);
+  shortInput.addEventListener('change', syncSettings);
+  longInput.addEventListener('change', syncSettings);
+
+  startBtn.addEventListener('click', start);
+  pauseBtn.addEventListener('click', pause);
+  resetBtn.addEventListener('click', reset);
+
+  // --- Keyboard shortcuts ---
+  document.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === ' ') { e.preventDefault(); state.running ? pause() : start(); }
+    if (e.key === 'r' || e.key === 'R') reset();
+  });
+
+  // --- Notification permission ---
+  if ('Notification' in window && Notification.permission === 'default') {
+    Notification.requestPermission();
+  }
+
+  // --- Init ---
+  loadState();
+  workInput.value = state.workTime;
+  shortInput.value = state.shortBreak;
+  longInput.value = state.longBreak;
+  if (state.mode === 'work' || state.mode === 'shortBreak' || state.mode === 'longBreak') {
+    // valid
+  } else {
+    state.mode = 'work';
+  }
+  state.secondsLeft = getTotalSeconds();
+  updateUI();
+</script>
+</body>
+</html>
